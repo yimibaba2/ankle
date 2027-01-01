@@ -1,22 +1,3 @@
-"""2.5D ResNet-18 for chronic ankle instability after lateral ankle sprain.
-
-Use torch, torchvision, nibabel, numpy, pandas, scipy and scikit-learn.
-The export path uses a fitted state dictionary. The training path was
-reconstructed from Supplementary Method 2 and Tables 4 and 5. Training
-requires ImageNet-1K V1 weights and an explicit positive class weight.
-The numeric class weight was unspecified in the supplement.
-
-Each CSV row contains case (a de-identified folder name) and label
-(1 for CAI, 0 for coper). Each folder
-under --images holds F_preprocessed.nii.gz and its aligned ATFP mask
-L_preprocessed.nii.gz. The output includes the predicted CAI probability
-and 512 features from global average pooling before the classifier.
-
-Examples:
-    python export_25d.py --csv data/valida-d.csv --images data/valida --checkpoint weights/best_model_2_5d-optimized.pth --out results/valida.csv
-    python export_25d.py --train --csv data/train-d.csv --images data/train --val-csv data/valida-d.csv --val-images data/valida --pos-weight WEIGHT --out runs/25d/best_model_2_5d-optimized.pth
-Replace WEIGHT with a positive number from the chosen training protocol.
-"""
 import argparse
 import random
 from pathlib import Path
@@ -73,7 +54,6 @@ class ATFPSliceDataset(Dataset):
         return (data - mean) / std
 
     def _augment(self, slab):
-        # Use one geometric transform for all image slices and corresponding masks.
         for axis in (1, 2):
             if random.random() < 0.5:
                 slab = np.flip(slab, axis=axis).copy()
@@ -116,7 +96,6 @@ class ATFPSliceDataset(Dataset):
         max_z = int(mask_area.argmax())
         z_max = img_3d.shape[2]
 
-        # Keep a full five-slice window near either boundary.
         z_start = min(max(0, max_z - 2), z_max - 5)
         window = slice(z_start, z_start + 5)
         image = np.moveaxis(img_3d[:, :, window], 2, 0)
@@ -153,7 +132,6 @@ class ResNet18Classifier(nn.Module):
             for c in range(num_channels):
                 self.backbone.conv1.weight[:, c:c + 1] = avg_weight
 
-        # Three hidden linear layers and one output unit, as in the fitted checkpoint.
         self.backbone.fc = nn.Sequential(
             nn.Linear(512, 256),
             nn.BatchNorm1d(256),
@@ -185,7 +163,6 @@ class ResNet18Classifier(nn.Module):
         x = self.backbone.avgpool(x)
         x = torch.flatten(x, 1)
 
-        # Export the 512 pooled features before the classification head.
         features = x
         x = self.backbone.fc(x)
 
@@ -210,7 +187,6 @@ def train_model(model, training, validation, pos_weight, output, device):
         raise FileExistsError(f"Choose a new output path for this run: {output}")
     if set(training.labels) != {0, 1} or set(validation.labels) != {0, 1}:
         raise ValueError("Training and validation both require the two outcome classes.")
-    # BatchNorm requires at least two samples. The 474-case study cohort has no singleton.
     train_loader = DataLoader(training, batch_size=BATCH_SIZE, shuffle=True,
                               drop_last=(len(training) % BATCH_SIZE == 1))
     val_loader = DataLoader(validation, batch_size=BATCH_SIZE, shuffle=False)
@@ -218,7 +194,6 @@ def train_model(model, training, validation, pos_weight, output, device):
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
         optimizer, T_max=MAX_EPOCHS, eta_min=1e-6
     )
-    # Weighted binary cross-entropy on logits for numerical stability.
     weight = torch.tensor([pos_weight], dtype=torch.float32, device=device)
     criterion = nn.BCEWithLogitsLoss(pos_weight=weight)
     best_auc = float("-inf")
@@ -263,12 +238,12 @@ def extract_predictions_and_features(model, dataset, device, batch_size=BATCH_SI
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--csv", type=Path, required=True)
-    parser.add_argument("--images", type=Path, required=True)
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--csv", type=Path, required=True, help="CSV with case and label columns (1 = CAI, 0 = coper)")
+    parser.add_argument("--images", type=Path, required=True, help="Root directory of case folders")
     parser.add_argument("--out", type=Path, required=True, help="New .pth for training or .csv for export")
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--train", action="store_true", help="Train using the supplementary protocol")
+    mode.add_argument("--train", action="store_true", help="Train the 2.5D ResNet-18 classifier")
     mode.add_argument("--checkpoint", type=Path, help="Fitted model for prediction and feature export")
     parser.add_argument("--val-csv", type=Path)
     parser.add_argument("--val-images", type=Path)

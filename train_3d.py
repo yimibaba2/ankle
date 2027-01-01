@@ -1,25 +1,3 @@
-"""3D ResNet-18 for chronic ankle instability after lateral ankle sprain.
-
-Use torch, numpy, pandas, scipy, nibabel and scikit-learn. The encoder below
-implements the MedicalNet ResNet-18 configuration with projection shortcuts.
-Architecture reference: https://github.com/Tencent/MedicalNet/blob/master/models/resnet.py
-
-Under --data-root, provide train-d.csv and valida-d.csv with columns case
-(de-identified folder name) and label (1 for CAI, 0 for coper). Place the
-corresponding case folders under preprocessed_data_pilot-TrainN4/ and
-preprocessed_data_pilot-validaN4/. Each folder holds F_preprocessed.nii.gz
-and its aligned ATFP mask L_preprocessed.nii.gz.
-
-This implementation follows Supplementary Method 3 and Tables 4 and 5.
-Relative to the available training source, the blur probability, binary mask
-handling and first-layer initialization follow the written protocol. The
-per-epoch test evaluation is omitted. This is a reconstruction for future
-runs. Historical preprocessing and training cannot be inferred from weights.
-
-Examples:
-    python train_3d.py --data-root data --pretrain weights/medicalnet.pth
-    python train_3d.py --data-root data --checkpoint weights/best_model18-3.pth
-"""
 import argparse
 import random
 from pathlib import Path
@@ -99,7 +77,6 @@ class ATFPDataset(Dataset):
         return (data - mean) / (std + 1e-8)
 
     def _augment(self, img):
-        # Apply the same spatial transform to both channels. Preserve binary masks.
         for axis in (1, 2, 3):
             if random.random() < 0.5:
                 img = np.flip(img, axis=axis).copy()
@@ -113,7 +90,6 @@ class ATFPDataset(Dataset):
             img[0] = shift(img[0], offsets, order=1)
             img[1] = shift(img[1], offsets, order=0)
 
-        # Intensity augmentation applies only to the MRI channel.
         if random.random() < 0.4:
             noise_std = random.uniform(0.05, 0.10)
             img[0] += np.random.normal(0, noise_std, img[0].shape)
@@ -128,7 +104,6 @@ def read_weights(path):
     checkpoint = torch.load(path, map_location="cpu", weights_only=True)
     state = checkpoint.get("state_dict", checkpoint)
     state = {key.removeprefix("module."): value for key, value in state.items()}
-    # Earlier fitted files also stored an unused MedicalNet segmentation head.
     return {key: value for key, value in state.items() if not key.startswith("backbone.conv_seg.")}
 
 
@@ -195,7 +170,6 @@ class Classifier3DResNet18(nn.Module):
         kernel = state.get("conv1.weight")
         if kernel is None or kernel.ndim != 5 or kernel.shape[1] == 0:
             raise ValueError("Missing MedicalNet conv1.weight tensor.")
-        # Average the loaded pretrained kernels over input channels, then copy to both inputs.
         state["conv1.weight"] = kernel.mean(dim=1, keepdim=True).repeat(1, 2, 1, 1, 1)
         encoder = {key: value for key, value in state.items()
                    if key.startswith(("conv1.", "bn1.", "layer1.", "layer2.", "layer3.", "layer4."))}
@@ -249,7 +223,6 @@ def train_model(model, train_loader, val_loader, device, epochs=500, lr=0.001, p
             running_loss += loss.item() * imgs.size(0)
 
         epoch_loss = running_loss / len(train_loader.dataset)
-        # Training AUC is a progress metric computed on augmented inputs.
         train_auc = calculate_auc(model, train_loader, device)
         val_auc = calculate_auc(model, val_loader, device)
 
@@ -278,8 +251,8 @@ def train_model(model, train_loader, val_loader, device, epochs=500, lr=0.001, p
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--data-root", type=Path, default=Path("data"))
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--data-root", type=Path, default=Path("data"), help="Root directory for CSV files and case folders")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--pretrain", type=Path, help="Train from a MedicalNet ResNet-18 checkpoint")
     mode.add_argument("--checkpoint", type=Path, help="Evaluate a fitted classifier on the validation cohort")
